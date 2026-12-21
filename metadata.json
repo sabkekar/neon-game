@@ -1,0 +1,6 @@
+{
+  "name": "Neon Jump",
+  "description": "Touch-first 2D neon robot platformer with 16 levels across 2 worlds, secret vault, wall jump, air dash, bosses, endless runner, daily challenge, level editor, missions, shop, and Adivery daily interstitial ads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
