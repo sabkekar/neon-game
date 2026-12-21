@@ -1,0 +1,124 @@
+name: Build Android APK / AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Build type (release for Myket signed build, debug for quick test)"
+        required: true
+        type: choice
+        default: release
+        options:
+          - release
+          - debug
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_TYPE: ${{ inputs.build_type }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK 37
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Create .env from GitHub Secrets
+        env:
+          ADIVERY_APP_ID: ${{ secrets.ADIVERY_APP_ID }}
+          ADIVERY_INTERSTITIAL_PLACEMENT_ID: ${{ secrets.ADIVERY_INTERSTITIAL_PLACEMENT_ID }}
+        run: |
+          if [ -n "$ADIVERY_APP_ID" ] && [ -n "$ADIVERY_INTERSTITIAL_PLACEMENT_ID" ]; then
+            {
+              printf 'ADIVERY_APP_ID=%s\n' "$ADIVERY_APP_ID"
+              printf 'ADIVERY_INTERSTITIAL_PLACEMENT_ID=%s\n' "$ADIVERY_INTERSTITIAL_PLACEMENT_ID"
+            } > .env
+            echo "Created .env with Adivery secrets."
+          else
+            echo "::warning::ADIVERY_APP_ID or ADIVERY_INTERSTITIAL_PLACEMENT_ID secret is missing; building without live ads."
+          fi
+
+      - name: Prepare debug keystore
+        if: ${{ inputs.build_type == 'debug' }}
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Validate and decode release keystore
+        if: ${{ inputs.build_type == 'release' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing release signing secrets. Add KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$GITHUB_WORKSPACE/my-upload-key.jks"
+          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        if: ${{ inputs.build_type == 'debug' }}
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Build Signed Release APK and AAB
+        if: ${{ inputs.build_type == 'release' }}
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+
+      - name: Upload Debug APK artifact
+        if: ${{ inputs.build_type == 'debug' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-jump-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK artifact
+        if: ${{ inputs.build_type == 'release' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-jump-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release AAB artifact
+        if: ${{ inputs.build_type == 'release' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-jump-release-aab
+          path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+
+      - name: Clean up sensitive files
+        if: always()
+        run: rm -f .env "$GITHUB_WORKSPACE/my-upload-key.jks" debug.keystore
